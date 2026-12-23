@@ -1,5 +1,6 @@
 | **Version** | **Date Modified (DD-MM-YYYY)** | **Change History**                                                       |
 |-------------|--------------------------------|--------------------------------------------------------------------------|
+| 3.2.3       | 23-12-2026                     | Updated the solution display title to **Microsoft Defender - Email & Collaboration Security** per the approved Defender naming update. |
 | 3.2.2       | 16-10-2026                     | Fixed the investigation **XDR Workbook** display name. |
 | 3.2.1       | 15-10-2026                     | Fixed selection filters, queries and labels in **XDR Workbooks**. |
 | 3.2.0       | 15-10-2026                     | Added the investigation **XDR Workbook** and native Defender **Detections and Insights XDR Workbook**, preserving the existing Sentinel workbook, connector and playbooks. |
