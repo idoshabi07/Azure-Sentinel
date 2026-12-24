@@ -284,9 +284,9 @@ try {
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_email" -NotePropertyValue "[variables('email')]"
         }
 
-        $solutionName = $contentToImport.Name
+        $solutionDisplayName = [string]$contentToImport.Name
         #$metadataPath = "$PSScriptRoot/../../../Solutions/$($contentToImport.Name)/$($contentToImport.Metadata)"
-        $metadataPath = $solutionBasePath + "$($contentToImport.Name)/$($contentToImport.Metadata)"
+        $metadataPath = $solutionBasePath + "$solutionName/$($contentToImport.Metadata)"
 
         $baseMetadata = Get-Content -Raw $metadataPath | Out-String | ConvertFrom-Json
         if ($null -eq $baseMetadata) {
@@ -331,7 +331,7 @@ try {
         Write-Host "Package version identified is $packageVersion"
 
         if ($major -ge 3) {
-            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $solutionName
+            $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionName" -NotePropertyValue $solutionDisplayName
             $global:baseMainTemplate.variables | Add-Member -NotePropertyName "_solutionVersion" -NotePropertyValue $contentToImport.version
         }
 

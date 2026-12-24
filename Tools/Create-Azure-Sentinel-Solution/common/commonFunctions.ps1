@@ -6,15 +6,18 @@ function Assert-SolutionName {
         [Parameter(Mandatory = $true)][string]$SelectedSolutionName
     )
 
+    $hasValidDistinctDisplayTitle = $SolutionName -match '^[A-Za-z0-9][A-Za-z0-9 &()-]{0,99}$'
+    $matchesFolderName = [string]::Equals(
+        $SolutionName,
+        $SelectedSolutionName,
+        [System.StringComparison]::OrdinalIgnoreCase
+    )
+
     if ([string]::IsNullOrWhiteSpace($SolutionName) -or
         $SolutionName -in @('.', '..') -or
         $SolutionName -match '[/\\:]' -or
-        -not [string]::Equals(
-            $SolutionName,
-            $SelectedSolutionName,
-            [System.StringComparison]::OrdinalIgnoreCase
-        )) {
-        throw "Solution Data Name must match the selected solution folder and must not be a path."
+        (-not $matchesFolderName -and -not $hasValidDistinctDisplayTitle)) {
+        throw "Solution Data Name must be either the selected solution folder name or a valid display title and must not be a path."
     }
 }
 

@@ -42,7 +42,7 @@ function Set-CustomDetectionParserBindings {
         return
     }
     $helper = Join-Path $PSScriptRoot '..\..\SentinelToXDRMigration\kql\rename-parser-bindings.cjs'
-    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $node) {
         throw 'Node.js is required for scope-aware KQL parser binding normalization.'
     }
