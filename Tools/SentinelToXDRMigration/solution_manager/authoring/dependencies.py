@@ -73,6 +73,10 @@ def data_source_tables(metadata: Any) -> list[str]:
 
 
 _CALL_NAME_RE = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+_TABLE_OPERATOR_RE = re.compile(r"(?<![\w.])table\s*\(", re.IGNORECASE)
+_WILDCARD_TABLE_RE = re.compile(
+    r"(?<![\w.])(?:[A-Za-z_][A-Za-z0-9_]*\*|\*[A-Za-z_][A-Za-z0-9_]*)"
+)
 
 
 def _known_non_table_calls() -> set[str]:
@@ -81,21 +85,27 @@ def _known_non_table_calls() -> set[str]:
     return {name.strip().casefold() for name in _BUILTINS if isinstance(name, str) and name.strip()}
 
 
-def _has_unresolved_function_call(query: str) -> bool:
-    """True when an unknown mixed-case call may read tables the query text does not name.
-
-    KQL calls are case-insensitive. Known functions such as ``Extract`` and
-    ``_GetWatchlist`` are not saved functions, so they must not keep every
-    Azure table. An unknown mixed-case call such as ``SavedFunction()`` still can.
-    """
+def _query_code(query: str) -> str:
     from solution_manager.migration._workbook_core import rewrite
-    code = "".join(
+    return "".join(
         text if kind == "code" else " " * len(text)
         for kind, text in rewrite._segments(query or "")
     )
+
+
+def _query_inputs_not_fully_understood(query: str) -> bool:
+    """True when the scanner may miss a table the query still reads.
+
+    A wildcard, ``table("...")``, or any call outside the known function list
+    can hide an input. Known calls such as ``Extract`` and ``_GetWatchlist``
+    do not. A star inside a string is not a table wildcard.
+    """
+    code = _query_code(query)
+    if _TABLE_OPERATOR_RE.search(code) or _WILDCARD_TABLE_RE.search(code):
+        return True
     known = _known_non_table_calls()
     return any(
-        any(char.isupper() for char in name) and name.casefold() not in known
+        name.casefold() not in known
         for name in (match.group(1) for match in _CALL_NAME_RE.finditer(code))
     )
 
@@ -119,7 +129,7 @@ def resolve_data_types(
     returned = data_source_tables(metadata)
     referenced = _query_referenced_tables(query, known_tables)
     if 0 < len(returned) <= 10:
-        if not referenced or _has_unresolved_function_call(query):
+        if not referenced or _query_inputs_not_fully_understood(query):
             return {"method": "log-analytics", "dataTypes": returned, "returnedDataTypes": returned}
         referenced_by_fold = {name.casefold(): name for name in referenced}
         ignored = [table for table in returned if table.casefold() not in referenced_by_fold]

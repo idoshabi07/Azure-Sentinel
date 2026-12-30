@@ -139,6 +139,21 @@ class DependencyProvenanceTests(unittest.TestCase):
             )
             self.assertEqual(["CommonSecurityLog", "Syslog"], parameterized["dataTypes"], query)
             self.assertEqual(["Alert", "secRMM_CL"], parameterized["ignoredUnreferencedDataTypes"], query)
+        hidden = (
+            ("union Syslog, SecurityEv*", ["SecurityEvent", "Syslog"]),
+            ('Syslog | union (table("CustomEvents_CL"))', ["CustomEvents_CL", "Syslog"]),
+            ("Syslog | join kind=inner (savedfunction()) on Host", ["SavedFunctionTable", "Syslog"]),
+        )
+        for query, tables in hidden:
+            unresolved_shape = resolve_data_types(query, [{"tables": tables}])
+            self.assertEqual(tables, unresolved_shape["dataTypes"], query)
+            self.assertNotIn("ignoredUnreferencedDataTypes", unresolved_shape)
+        string_star = resolve_data_types(
+            'Syslog | where SyslogMessage matches regex "a*"',
+            [{"tables": ["Alert", "Syslog"]}],
+        )
+        self.assertEqual(["Syslog"], string_star["dataTypes"])
+        self.assertEqual(["Alert"], string_star["ignoredUnreferencedDataTypes"])
 
     def test_missing_metadata_falls_back_but_malformed_metadata_is_an_error(self):
         for metadata in (None, [], [{"resourceId": "/workspace/example"}], [{"tables": None}]):
