@@ -3441,6 +3441,49 @@ def _evaluate_qualification_checks(
     return results
 
 
+_ALERT_PARITY_NOT_RUN_STATUSES = {"", "notrequired", "skipped", "pending", "not-run", "not_run"}
+
+
+_ALERT_PARITY_RESULT_KEYS = (
+    "alertParityVerified", "parityPassed", "passed", "result", "verdict",
+    "comparisonError", "scopeVerificationError", "errors", "pairs",
+    "comparisons", "results", "detections", "rules",
+)
+_ALERT_PARITY_EXECUTED_STATUSES = {
+    "passed", "failed", "fail", "error", "blocked", "incomplete",
+}
+
+
+def _alert_parity_not_executed(evidence: Any) -> bool:
+    """Return true when parity evidence is absent or only an authoring placeholder."""
+    if not evidence:
+        return True
+    if not isinstance(evidence, Mapping):
+        return False
+    for key in _ALERT_PARITY_RESULT_KEYS:
+        value = evidence.get(key)
+        if value not in (None, "", [], {}):
+            return False
+    if evidence.get("attempts") not in (None, 0):
+        return False
+    nested = evidence.get("evidence")
+    if isinstance(nested, list) and nested:
+        return False
+    status = str(evidence.get("status") or "").strip().lower()
+    if status in _ALERT_PARITY_EXECUTED_STATUSES or (
+        status and status not in _ALERT_PARITY_NOT_RUN_STATUSES
+    ):
+        return False
+    # The authoring placeholder message cannot hide a real status or result.
+    return status in _ALERT_PARITY_NOT_RUN_STATUSES
+
+
+def _select_alert_parity_evidence(candidates: Iterable[Any]) -> Any:
+    present = [item for item in candidates if item]
+    executed = [item for item in present if not _alert_parity_not_executed(item)]
+    return executed[0] if executed else (present[0] if present else {})
+
+
 def _evaluate_migration_checks(
     solution_root: Path,
     applicability: Mapping[str, Any],
@@ -3757,21 +3800,24 @@ def _evaluate_migration_checks(
                     )
                 )
                 continue
-            ap_ev = (
-                qualification_evidence.get("alertParity")
-                or qualification_evidence.get("ruleParity")
-                or qual_stages.get("rule_parity")
-                or wf_stages.get("alertParity")
-                or {}
-            )
+            ap_ev = _select_alert_parity_evidence((
+                qualification_evidence.get("alertParity"),
+                qualification_evidence.get("ruleParity"),
+                qual_stages.get("rule_parity"),
+                wf_stages.get("alertParity"),
+            ))
             refs = [_make_evidence_ref("Sentinel <-> XDR alert parity receipt", "qualification_evidence.alertParity", kind="receipt")]
-            if not run_qualification and not ap_ev:
+            if not run_qualification and _alert_parity_not_executed(ap_ev):
                 results.append(
                     _build_check_result(
                         cdef,
                         status="SKIPPED",
                         what_we_checked="Verified strict alert parity between Sentinel Analytic Rules and migrated Defender XDR Custom Detections.",
-                        what_we_observed="Qualification not run and no alert parity evidence supplied.",
+                        what_we_observed=(
+                            "Qualification not run and alert parity evidence is only the authoring placeholder."
+                            if ap_ev
+                            else "Qualification not run and no alert parity evidence supplied."
+                        ),
                         why_passed_or_failed="Skipped alert parity check because run_qualification=False.",
                         evidence_refs=refs,
                         author_exceptions_by_id=author_exceptions_by_id,

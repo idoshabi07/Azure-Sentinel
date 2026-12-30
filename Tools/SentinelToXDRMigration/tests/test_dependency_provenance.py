@@ -72,12 +72,15 @@ class DependencyProvenanceTests(unittest.TestCase):
 
     def test_metadata_threshold_counts_distinct_input_tables(self):
         for count in (1, 10):
-            tables = [f"Table{index}" for index in range(count)]
+            extras = [f"Table{index}" for index in range(count - 1)]
+            tables = extras + ["DeviceEvents"]
             result = resolve_data_types("DeviceEvents | take 1", [
                 {"tables": tables + tables},
             ])
             self.assertEqual("log-analytics", result["method"])
-            self.assertEqual(sorted(tables), result["dataTypes"])
+            self.assertEqual(["DeviceEvents"], result["dataTypes"])
+            self.assertEqual(sorted(tables), result["returnedDataTypes"])
+            self.assertEqual(sorted(extras), result.get("ignoredUnreferencedDataTypes", []))
         result = resolve_data_types("DeviceEvents | take 1", [
             {"tables": [{"name": f"Table{index}"} for index in range(11)]},
         ])
@@ -85,6 +88,86 @@ class DependencyProvenanceTests(unittest.TestCase):
         self.assertEqual("more-than-10-tables", result["fallbackReason"])
         self.assertEqual(["DeviceEvents"], result["dataTypes"])
         self.assertEqual(11, len(result["returnedDataTypes"]))
+
+    def test_unreferenced_azure_tables_do_not_fail_declared_query_tables(self):
+        query = (
+            "Syslog\n"
+            "| where Facility == \"local0\"\n"
+            "| extend AlertId = extract(\"Alert ID: ([0-9]+)\", 1, SyslogMessage)\n"
+        )
+        document = self.document()
+        document["properties"]["queryCondition"]["queryText"] = query
+        document["contentProvenance"]["requiredWorkloads"] = [
+            {"workload": "sentinel", "dataTypes": ["Syslog"]},
+        ]
+        result = live_dependency_check(
+            document,
+            query,
+            [{"tables": ["Alert", "Syslog", "secRMM_CL"]}],
+        )
+        self.assertEqual(["Syslog"], result["dataTypes"])
+        self.assertEqual(["Alert", "secRMM_CL"], result["ignoredUnreferencedDataTypes"])
+        self.assertEqual("passed", result["status"], result["errors"])
+        self.assertFalse(any("Alert" in error or "secRMM_CL" in error for error in result["errors"]))
+        unresolved = resolve_data_types("SavedFunction() | take 1", [{"tables": ["CustomTable"]}])
+        self.assertEqual("log-analytics", unresolved["method"])
+        self.assertEqual(["CustomTable"], unresolved["dataTypes"])
+        mixed = resolve_data_types(
+            "Syslog | join kind=inner (SavedFunction()) on Host",
+            [{"tables": ["Syslog", "SavedFunctionTable"]}],
+        )
+        self.assertEqual(["SavedFunctionTable", "Syslog"], mixed["dataTypes"])
+        known_calls = resolve_data_types(
+            'Syslog | extend AlertId = Extract("Alert ID: ([0-9]+)", 1, SyslogMessage) | where _GetWatchlist("Names")',
+            [{"tables": ["Alert", "Syslog", "secRMM_CL"]}],
+        )
+        self.assertEqual(["Syslog"], known_calls["dataTypes"])
+        self.assertEqual(["Alert", "secRMM_CL"], known_calls["ignoredUnreferencedDataTypes"])
+        partial = resolve_data_types(
+            "Syslog | union CommonSecurityLog",
+            [{"tables": ["Alert", "Syslog", "secRMM_CL"]}],
+        )
+        self.assertEqual(["CommonSecurityLog", "Syslog"], partial["dataTypes"])
+        self.assertEqual(["Alert", "secRMM_CL"], partial["ignoredUnreferencedDataTypes"])
+        for query in (
+            "Syslog | union isfuzzy=true CommonSecurityLog",
+            "Syslog | join kind=inner CommonSecurityLog on Host",
+        ):
+            parameterized = resolve_data_types(
+                query,
+                [{"tables": ["Alert", "CommonSecurityLog", "Syslog", "secRMM_CL"]}],
+            )
+            self.assertEqual(["CommonSecurityLog", "Syslog"], parameterized["dataTypes"], query)
+            self.assertEqual(["Alert", "secRMM_CL"], parameterized["ignoredUnreferencedDataTypes"], query)
+        hidden = (
+            ("union Syslog, SecurityEv*", ["SecurityEvent", "Syslog"]),
+            ('Syslog | union (table("CustomEvents_CL"))', ["CustomEvents_CL", "Syslog"]),
+            ("Syslog | join kind=inner (savedfunction()) on Host", ["SavedFunctionTable", "Syslog"]),
+        )
+        for query, tables in hidden:
+            unresolved_shape = resolve_data_types(query, [{"tables": tables}])
+            self.assertEqual(tables, unresolved_shape["dataTypes"], query)
+            self.assertNotIn("ignoredUnreferencedDataTypes", unresolved_shape)
+        string_star = resolve_data_types(
+            'Syslog | where SyslogMessage matches regex "a*"',
+            [{"tables": ["Alert", "Syslog"]}],
+        )
+        self.assertEqual(["Syslog"], string_star["dataTypes"])
+        self.assertEqual(["Alert"], string_star["ignoredUnreferencedDataTypes"])
+        unscanned = (
+            (
+                "let EmptyUnion = union isfuzzy=true SentinelOne_CL, Other_CL",
+                ["Alert", "Other_CL", "SentinelOne_CL"],
+            ),
+            (
+                "let Snowflake_view = view () {\n  Snowflake_CL\n  | take 1\n};\nSnowflakeLoadV3_CL",
+                ["Alert", "SnowflakeLoadV3_CL", "Snowflake_CL"],
+            ),
+        )
+        for query, tables in unscanned:
+            kept = resolve_data_types(query, [{"tables": tables}])
+            self.assertEqual(tables, kept["dataTypes"], query)
+            self.assertNotIn("ignoredUnreferencedDataTypes", kept)
 
     def test_missing_metadata_falls_back_but_malformed_metadata_is_an_error(self):
         for metadata in (None, [], [{"resourceId": "/workspace/example"}], [{"tables": None}]):
