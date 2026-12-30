@@ -72,6 +72,44 @@ def data_source_tables(metadata: Any) -> list[str]:
     return sorted(tables)
 
 
+_CALL_NAME_RE = re.compile(r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def _known_non_table_calls() -> set[str]:
+    """Built-in and platform calls that do not hide extra table reads."""
+    from solution_manager.migration._workbook_core.workbook import _BUILTINS
+    return {name.strip().casefold() for name in _BUILTINS if isinstance(name, str) and name.strip()}
+
+
+def _has_unresolved_function_call(query: str) -> bool:
+    """True when an unknown mixed-case call may read tables the query text does not name.
+
+    KQL calls are case-insensitive. Known functions such as ``Extract`` and
+    ``_GetWatchlist`` are not saved functions, so they must not keep every
+    Azure table. An unknown mixed-case call such as ``SavedFunction()`` still can.
+    """
+    from solution_manager.migration._workbook_core import rewrite
+    code = "".join(
+        text if kind == "code" else " " * len(text)
+        for kind, text in rewrite._segments(query or "")
+    )
+    known = _known_non_table_calls()
+    return any(
+        any(char.isupper() for char in name) and name.casefold() not in known
+        for name in (match.group(1) for match in _CALL_NAME_RE.finditer(code))
+    )
+
+
+def _query_referenced_tables(query: str, known_tables: Any = None) -> list[str]:
+    known = set(TABLE_WORKLOADS) | {
+        t for t in (known_tables or ()) if isinstance(t, str) and t.strip()
+    }
+    return sorted({
+        str(item["table"])
+        for item in query_table_references(query, known_tables=known)
+    })
+
+
 def resolve_data_types(
     query: str,
     metadata: Any = None,
@@ -79,18 +117,28 @@ def resolve_data_types(
     known_tables: Any = None,
 ) -> dict[str, Any]:
     returned = data_source_tables(metadata)
+    referenced = _query_referenced_tables(query, known_tables)
     if 0 < len(returned) <= 10:
-        return {"method": "log-analytics", "dataTypes": returned, "returnedDataTypes": returned}
-    known = set(TABLE_WORKLOADS) | {
-        t for t in (known_tables or ()) if isinstance(t, str) and t.strip()
-    }
-    tables = sorted({
-        str(item["table"])
-        for item in query_table_references(query, known_tables=known)
-    })
+        if not referenced or _has_unresolved_function_call(query):
+            return {"method": "log-analytics", "dataTypes": returned, "returnedDataTypes": returned}
+        referenced_by_fold = {name.casefold(): name for name in referenced}
+        ignored = [table for table in returned if table.casefold() not in referenced_by_fold]
+        confirmed = any(table.casefold() in referenced_by_fold for table in returned)
+        # Keep every table the query names. A partial Azure overlap must not drop
+        # a referenced table that the service did not list.
+        result = {
+            "method": "log-analytics" if confirmed else "regex",
+            "dataTypes": referenced,
+            "returnedDataTypes": returned,
+        }
+        if ignored:
+            result["ignoredUnreferencedDataTypes"] = ignored
+        if not confirmed:
+            result["fallbackReason"] = "unreferenced-data-sources"
+        return result
     return {
         "method": "regex",
-        "dataTypes": tables,
+        "dataTypes": referenced,
         "returnedDataTypes": returned,
         "fallbackReason": "more-than-10-tables" if len(returned) > 10 else "missing-data-sources",
     }
