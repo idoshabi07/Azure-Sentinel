@@ -13,7 +13,12 @@ import yaml
 
 from solution_manager.core.artifacts import load_config
 from solution_manager.core.content_paths import runtime_validation_plan
-from solution_manager.migration.catalog import NATIVE_XDR_TABLES, query_table_references
+from solution_manager.migration.catalog import (
+    NATIVE_XDR_TABLES,
+    PASSTHROUGH_TABLES,
+    query_table_references,
+    referenced_custom_tables,
+)
 
 WORKLOADS = (
     "mde", "mdo", "mdi", "mda", "mdc", "entraid", "purview",
@@ -110,6 +115,36 @@ def _query_inputs_not_fully_understood(query: str) -> bool:
     )
 
 
+def _named_tables_in_code(code: str, known_tables: Any = None) -> set[str]:
+    """Return catalog and custom table names that appear as tokens in code."""
+    known = set(TABLE_WORKLOADS) | set(NATIVE_XDR_TABLES) | set(PASSTHROUGH_TABLES)
+    known.update(
+        table for table in (known_tables or ()) if isinstance(table, str) and table.strip()
+    )
+    found = {
+        table
+        for table in known
+        if re.search(
+            rf"(?<![A-Za-z0-9_]){re.escape(table)}(?![A-Za-z0-9_])",
+            code,
+            re.IGNORECASE,
+        )
+    }
+    found.update(referenced_custom_tables(code))
+    return found
+
+
+def _scanner_misses_named_table(
+    query: str, referenced: list[str], known_tables: Any = None,
+) -> bool:
+    """True when query text names a table the position scanner did not bind."""
+    referenced_folds = {name.casefold() for name in referenced}
+    return any(
+        name.casefold() not in referenced_folds
+        for name in _named_tables_in_code(_query_code(query), known_tables)
+    )
+
+
 def _query_referenced_tables(query: str, known_tables: Any = None) -> list[str]:
     known = set(TABLE_WORKLOADS) | {
         t for t in (known_tables or ()) if isinstance(t, str) and t.strip()
@@ -129,7 +164,11 @@ def resolve_data_types(
     returned = data_source_tables(metadata)
     referenced = _query_referenced_tables(query, known_tables)
     if 0 < len(returned) <= 10:
-        if not referenced or _query_inputs_not_fully_understood(query):
+        if (
+            not referenced
+            or _query_inputs_not_fully_understood(query)
+            or _scanner_misses_named_table(query, referenced, known_tables)
+        ):
             return {"method": "log-analytics", "dataTypes": returned, "returnedDataTypes": returned}
         referenced_by_fold = {name.casefold(): name for name in referenced}
         ignored = [table for table in returned if table.casefold() not in referenced_by_fold]

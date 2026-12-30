@@ -154,6 +154,20 @@ class DependencyProvenanceTests(unittest.TestCase):
         )
         self.assertEqual(["Syslog"], string_star["dataTypes"])
         self.assertEqual(["Alert"], string_star["ignoredUnreferencedDataTypes"])
+        unscanned = (
+            (
+                "let EmptyUnion = union isfuzzy=true SentinelOne_CL, Other_CL",
+                ["Alert", "Other_CL", "SentinelOne_CL"],
+            ),
+            (
+                "let Snowflake_view = view () {\n  Snowflake_CL\n  | take 1\n};\nSnowflakeLoadV3_CL",
+                ["Alert", "SnowflakeLoadV3_CL", "Snowflake_CL"],
+            ),
+        )
+        for query, tables in unscanned:
+            kept = resolve_data_types(query, [{"tables": tables}])
+            self.assertEqual(tables, kept["dataTypes"], query)
+            self.assertNotIn("ignoredUnreferencedDataTypes", kept)
 
     def test_missing_metadata_falls_back_but_malformed_metadata_is_an_error(self):
         for metadata in (None, [], [{"resourceId": "/workspace/example"}], [{"tables": None}]):
